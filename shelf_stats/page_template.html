@@ -29,6 +29,10 @@ h1 { font-size: 22px; margin: 0 0 2px; }
 .sub { color: var(--ink2); font-size: 13px; margin: 0 0 16px; }
 .sample { background: var(--warn); color: #0b0b0b; font-weight: 700; padding: 8px 12px;
   border-radius: 8px; margin: 0 0 14px; }
+.note { border: 1px solid var(--crit); border-left-width: 6px; background: var(--surface); border-radius: 8px;
+  padding: 8px 12px; margin: 0 0 14px; font-size: 13.5px; }
+.note b { display: block; }
+.note ul { margin: 4px 0 0; padding-left: 20px; }
 .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
 .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
 .tile .k { color: var(--ink2); font-size: 12.5px; }
@@ -177,14 +181,30 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
   document.getElementById('sub').textContent =
     '作った時刻 ' + M.made_at + '　／　記録 ' + (M.first_hit || '—') + ' 〜 ' + (M.last_hit || '—') +
     '（' + M.span_days + '日分）';
+  var top = document.getElementById('sample');
   if (M.sample) {
-    document.getElementById('sample').appendChild(
-      el('div', 'sample', '見本です（作り物のデータ）。本物の記録を読むと、この帯は消えます。'));
+    top.appendChild(el('div', 'sample', '見本です（作り物のデータ）。本物の記録を読むと、この帯は消えます。'));
+  } else {
+    // 作り直しが止まっている時に、古い表だと分かるようにする
+    var made = Date.parse(M.made_at.replace(' ', 'T') + ':00+09:00');
+    var hours = Math.floor((Date.now() - made) / 3600000);
+    if (hours >= 3) {
+      var old = el('div', 'note');
+      old.appendChild(el('b', '', '⚠ この表は ' + (hours >= 48 ? Math.floor(hours / 24) + '日' : hours + '時間') +
+        '前の物です。作り直しが止まっているかもしれません。'));
+      top.appendChild(old);
+    }
+  }
+  if (M.warnings && M.warnings.length) {
+    var nb = el('div', 'note'), ul = el('ul');
+    nb.appendChild(el('b', '', '⚠ 記録の読み取りで気になる所があります（数字が足りない・ずれているかも）'));
+    M.warnings.forEach(function (t) { ul.appendChild(el('li', '', t)); });
+    nb.appendChild(ul); top.appendChild(nb);
   }
   document.getElementById('b30').textContent = '最近' + M.days + '日';
   var tiles = [
     ['◎ 優良', M.good, 'よく鳴って利益が取れる型番'],
-    ['○ 候補', M.maybe, '利益が取れる出品が1個以上'],
+    ['○ 候補', M.maybe, '利益が取れる出品が1個はある'],
     ['最近' + M.days + '日に鳴った型番', M.items_30, '記録の全部では ' + M.items],
     ['最近' + M.days + '日の通知', M.rings_30, '記録の全部では ' + M.rings_all + ' 回']
   ];
@@ -196,21 +216,30 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
     document.getElementById('tiles').appendChild(d);
   });
   [
-    '出品の数 = 同じ出品が値下げで何回鳴っても1個と数えた数。通知の回数は鳴った回数そのまま。',
+    'ここの数字は「買える機会がどれだけあったか」です。本当に買えたか・売り切れていたかは見ていません。',
+    '出品の数 = 同じ出品が値下げで何回鳴っても1個と数えた数。出品し直して URL が変わると別の1個。' +
+      '最近' + M.days + '日 = その間に1回でも鳴った出品。通知の回数は鳴った回数そのまま。',
     '見込み利益 = 仕入目標 + （想定売値の' + Math.round(R.margin_rate * 100) + '% と ' +
       yen(R.min_gross) + ' の大きい方。想定売値が' + yen(R.low_sell_line) + '以下なら ' +
-      yen(R.min_gross_low) + '） − 出品の値段。売値は商品棚の想定売値（売れ値相場ではない）。',
-    '利益が取れる出品 = 見込み利益が ' + yen(R.good_profit) + ' 以上の出品。',
-    '◎ 優良 = 最近' + M.days + '日の出品が ' + R.good_listings + '個以上・利益が取れる出品が ' +
-      R.good_ok + '個以上・平均の見込み利益が ' + yen(R.good_profit) + ' 以上。',
-    '○ 候補 = 利益が取れる出品が1個以上。　△ 利益不明 = 商品棚の控えと結べず利益が出せない。',
-    '見込み利益の合計 = 鳴った出品を全部その値段で買えた時の合計（赤字の出品は足さない）。',
-    'オークションは値段と利益の計算に入れない。',
-    '「別物かも」= 題名に型番が見当たらない出品が半分以上ある型番。◎ にはしない。'
+      yen(R.min_gross_low) + '） − 出品の値段。値段は最後に鳴った時の値段。' +
+      '仕入目標は通知の時の値、想定売値は今の商品棚の控えの値（売れ値相場ではない）。' +
+      '通知の記録に見込み利益の列がある時は、その額をそのまま使う。',
+    '「◯円以上」= 想定売値が分からず、少なくともこの額（仕入目標 + ' + yen(R.min_gross_low) + ' − 値段）で出した物。',
+    '利益が取れる出品 = 見込み利益が ' + yen(R.good_profit) + ' 以上の出品。' +
+      '通知は仕入目標より安い時に鳴るので、ほとんどの出品がこれに当てはまります（線を上げたい時は設定で）。',
+    '見込みの合計 = 見込み利益の真ん中 × 出品の数。飛びぬけた1個に引っぱられない数字で、並びはこの大きい順。',
+    '◎ 優良 = 最近' + M.days + '日に利益を出せた出品が ' + R.good_listings + '個以上・利益が取れる出品が ' +
+      R.good_ok + '個以上・見込み利益の真ん中が ' + yen(R.good_profit) + ' 以上・「別物かも」でない。',
+    '○ 候補 = 利益が取れる出品が1個はある。　△ 利益不明 = 利益を出せない' +
+      '（商品棚の控えと結べない・オークションだけ・値段が読めない）。',
+    'オークションと「安すぎ」（値段が仕入目標の ' + Math.round(R.cheap_ratio * 100) +
+      '% より安い＝部品や箱だけかも）は、値段と利益の計算に入れない。',
+    '「別物かも」= 題名に型番が見当たらない出品が半分以上ある型番。◎ にはしない。',
+    '月に約◯個 = その型番が初めて鳴った日からの平均（30日より短い時は30日で割る）。'
   ].forEach(function (t) { document.getElementById('rule').appendChild(el('li', '', t)); });
   document.getElementById('foot').textContent =
-    '元の記録: 爆速通知の hits.csv（リスト=商品棚）。読むだけで、何も書き換えていません。商品棚の控え ' +
-    M.shelf_rows + ' 行と型番で結んでいます。';
+    '元の記録: 爆速通知の hits.csv（リスト=商品棚）。読むだけで、何も書き換えていません。商品棚の控えは ' +
+    M.shelf_rows + ' 行。';
 
   var COLS = [
     { k: 'rank', t: '順位', m: 'おすすめの順', get: function (i) { return i.no; } },
@@ -219,7 +248,7 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
     { k: 'listings', t: '出品の数', get: function (i, w) { return i[w].listings; }, desc: true },
     { k: 'ok', t: '利益が取れる', get: function (i, w) { return i[w].ok; }, desc: true },
     { k: 'avg', t: '平均の見込み利益', m: '平均の見込み利益が大きい順', get: function (i, w) { return i[w].avg_profit; }, desc: true },
-    { k: 'sum', t: '見込み利益の合計', m: '見込み利益の合計が大きい順', get: function (i, w) { return i[w].profit_sum; }, desc: true, wide: true },
+    { k: 'sum', t: '見込みの合計', m: '見込みの合計が大きい順', get: function (i, w) { return i[w].score; }, desc: true, wide: true },
     { k: 'price', t: '平均の値段', m: '平均の値段が安い順', get: function (i, w) { return i[w].avg_price; }, wide: true },
     { k: 'last', t: '最後に鳴った日', m: '新しく鳴った順', get: function (i) { return i.last; }, desc: true, wide: true }
   ];
@@ -299,8 +328,11 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
     if (s.profit_n) td.appendChild(el('div', 'meta', s.profit_n + '個のうち'));
     tr.appendChild(td);
 
-    td = el('td', 'big'); td.setAttribute('data-label', '平均の見込み利益'); money(td, s.avg_profit, true); tr.appendChild(td);
-    td = el('td', 'wide'); money(td, s.profit_n ? s.profit_sum : null, false); tr.appendChild(td);
+    td = el('td'); td.setAttribute('data-label', '平均の見込み利益');
+    var av = el('span', 'big'); money(av, s.avg_profit, true); td.appendChild(av);
+    if (s.profit_n) td.appendChild(el('div', 'meta', '真ん中 ' + yen(s.med_profit) + (s.lb ? '・以上' : '')));
+    tr.appendChild(td);
+    td = el('td', 'wide'); money(td, s.profit_n ? s.score : null, false); tr.appendChild(td);
     td = el('td', 'wide'); money(td, s.avg_price, false);
     if (i.need !== null && i.need !== undefined) td.appendChild(el('div', 'meta', '目標 ' + yen(i.need)));
     tr.appendChild(td);
@@ -323,24 +355,29 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
       var s = el('span'); s.appendChild(document.createTextNode(k + ' '));
       s.appendChild(el('b', '', v)); kv.appendChild(s);
     }
-    add('見込み利益の合計', s.profit_n ? yen(s.profit_sum) : '—');
-    add('平均の値段', yen(s.avg_price) || '—');
+    var wn = w === 'd30' ? '最近' + M.days + '日' : '記録の全部';
+    add(wn + 'の見込みの合計', s.profit_n ? yen(s.score) : '—');
+    add(wn + 'の平均の値段', yen(s.avg_price) || '—');
+    if (s.auctions) add(wn + 'のオークション', s.auctions + '個');
+    if (s.cheap) add(wn + 'の安すぎ', s.cheap + '個');
     add('最後に鳴った日', i.last);
-    add('想定売値', yen(i.sell) || '—');
-    add('仕入目標', yen(i.need) || '—');
-    add('一番安かった値段', yen(i.all.min_price) || '—');
-    add('見込み利益の真ん中', yen(i.all.med_profit) || '—');
-    add('一番大きい見込み利益', yen(i.all.max_profit) || '—');
-    add('メルカリ', (i.sites['メルカリ'] || 0) + '個');
-    add('ヤフフリ', (i.sites['ヤフフリ'] || 0) + '個');
-    add('記録の全部', i.all.listings + '個（通知 ' + i.all.rings + '回・月に約' + i.per_month + '個）');
     add('初めて鳴った日', i.first);
+    add('今の控えの想定売値', yen(i.sell) || '—');
+    add('今の控えの仕入目標', yen(i.need) || '—');
+    add('記録の全部', i.all.listings + '個（通知 ' + i.all.rings + '回・月に約' + i.per_month + '個）');
+    add('全部の中で一番安かった値段', yen(i.all.min_price) || '—');
+    add('全部の中で一番大きい見込み利益', yen(i.all.max_profit) || '—');
+    add('メルカリ（全部）', (i.sites['メルカリ'] || 0) + '個');
+    add('ヤフフリ（全部）', (i.sites['ヤフフリ'] || 0) + '個');
+    add('月ごと', i.months.map(function (m) {
+      return Number(m.m.slice(5)) + '月 新しい出品' + m['new'] + '個・通知' + m.rings + '回';
+    }).join('　'));
     td.appendChild(kv);
     var t = el('table', 'recent'), tb = el('tbody');
     i.recent.forEach(function (x) {
       var r = el('tr');
       r.appendChild(el('td', 'l', x.ts));
-      r.appendChild(el('td', 'l', x.site + (x.auction ? '（オークション）' : '')));
+      r.appendChild(el('td', 'l', x.site + (x.auction ? '（オークション）' : '') + (x.cheap ? '（安すぎ）' : '')));
       var c = el('td', 'l r-title');
       var u = safeUrl(x.url);
       if (u) c.appendChild(link(x.title || '（題名なし）', u)); else c.textContent = x.title || '（題名なし）';
@@ -348,7 +385,9 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
       if (x.rings > 1) c.appendChild(el('span', 'meta', '　' + x.rings + '回鳴った'));
       r.appendChild(c);
       var p = el('td', 'r-price'); money(p, x.price, false); r.appendChild(p);
-      var g = el('td'); money(g, x.auction ? null : x.profit, true); r.appendChild(g);
+      var g = el('td'); money(g, (x.auction || x.cheap) ? null : x.profit, true);
+      if (x.lb && !x.auction && !x.cheap && x.profit !== null) g.appendChild(el('span', 'meta', ' 以上'));
+      r.appendChild(g);
       tb.appendChild(r);
     });
     t.appendChild(tb); td.appendChild(t);
