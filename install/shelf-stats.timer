@@ -1,0 +1,10 @@
+# 見本。1時間に1回（毎時37分）。Google の読み書きはしないので、表の上限（429）には関わらない。
+[Unit]
+Description=商品棚の通知の集計を1時間ごとに
+
+[Timer]
+OnCalendar=*:37
+Persistent=true
+
+[Install]
+WantedBy=timers.target

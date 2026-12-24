@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>商品棚の優良候補</title>
+<style>
+:root {
+  --bg: #f6f6f4; --surface: #ffffff; --ink: #0b0b0b; --ink2: #555555; --ink3: #8a8a8a;
+  --line: #e7e7e7; --line2: #c2c2c2; --bar: #2f6fde; --bar-bg: #eef1f6;
+  --good: #0aac23; --good-ink: #006c10; --warn: #fbb315; --crit: #dc3c3d;
+  --chip: #f0f0ee; --link: #1a56c4; --focus: #2f6fde; --hover: #fafaf7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111111; --surface: #191919; --ink: #f2f2f2; --ink2: #b5b5b5; --ink3: #858585;
+    --line: #303030; --line2: #474747; --bar: #6b9cf0; --bar-bg: #262a31;
+    --good: #0aac23; --good-ink: #53c556; --warn: #fbb315; --crit: #f06a6a;
+    --chip: #262626; --link: #8ab4ff; --focus: #8ab4ff; --hover: #202020;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 60px; }
+h1 { font-size: 22px; margin: 0 0 2px; }
+.sub { color: var(--ink2); font-size: 13px; margin: 0 0 16px; }
+.sample { background: var(--warn); color: #0b0b0b; font-weight: 700; padding: 8px 12px;
+  border-radius: 8px; margin: 0 0 14px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.tile .k { color: var(--ink2); font-size: 12.5px; }
+.tile .v { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.tile .n { color: var(--ink3); font-size: 12px; }
+details.rule { background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 14px; margin-bottom: 14px; font-size: 13.5px; color: var(--ink2); }
+details.rule summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+details.rule ul { margin: 8px 0 2px; padding-left: 20px; }
+.bar-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 12px; }
+.seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: var(--surface); color: var(--ink); padding: 7px 12px; font: inherit; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line2); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); font-weight: 700; }
+input[type="search"], select { font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line2); border-radius: 8px; padding: 7px 10px; }
+input[type="search"] { flex: 1 1 180px; min-width: 150px; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px; }
+.count { color: var(--ink2); font-size: 13px; margin-left: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+th, td { padding: 9px 10px; text-align: right; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12.5px; color: var(--ink2); font-weight: 600; white-space: nowrap; background: var(--surface);
+  position: sticky; top: 0; z-index: 1; }
+th button { all: unset; cursor: pointer; }
+th button:hover { color: var(--ink); }
+th[aria-sort] button { color: var(--ink); }
+th.l, td.l { text-align: left; }
+td { font-variant-numeric: tabular-nums; }
+tr.item { cursor: pointer; }
+tr.item:hover td { background: var(--hover); }
+tr:last-child td { border-bottom: 0; }
+.tier { display: inline-block; min-width: 62px; padding: 2px 8px; border-radius: 999px; font-size: 12.5px;
+  font-weight: 700; text-align: center; background: var(--chip); color: var(--ink); white-space: nowrap; }
+.tier.t0 { background: var(--good); color: #ffffff; }
+.tier.t1 { box-shadow: inset 0 0 0 2px var(--good); }
+.model { font-weight: 700; word-break: break-all; }
+.meta { color: var(--ink2); font-size: 12.5px; }
+.chip { display: inline-block; background: var(--chip); border-radius: 6px; padding: 0 6px; font-size: 12px; margin-right: 4px; }
+.flag { color: var(--ink); font-size: 12.5px; }
+.flag b { color: var(--crit); }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.mag { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.mag .track { flex: 0 0 70px; height: 8px; background: var(--bar-bg); border-radius: 4px; overflow: hidden; }
+.mag .fill { height: 100%; background: var(--bar); border-radius: 0 4px 4px 0; }
+.big { font-weight: 700; font-size: 16px; }
+.plus { color: var(--good-ink); }
+.minus { color: var(--crit); }
+.na { color: var(--ink3); }
+tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
+.recent { width: 100%; border: 0; background: transparent; }
+.recent td { border-bottom: 1px dashed var(--line); padding: 6px 8px; background: transparent; }
+.recent td.l { word-break: break-all; }
+.kv { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 8px; color: var(--ink2); font-size: 13px; }
+.kv b { color: var(--ink); font-weight: 600; }
+.empty { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 30px; text-align: center; color: var(--ink2); }
+.foot { color: var(--ink3); font-size: 12px; margin-top: 16px; }
+.no-m, .sortbox { display: none; }
+@media (max-width: 820px) {
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .sortbox { display: block; }
+  .count { margin-left: 0; }
+  table.main, table.main > thead, table.main > tbody, table.main > tbody > tr, table.main > tbody > tr > td { display: block; }
+  table.main > thead { display: none; }
+  tr.item { display: grid !important; grid-template-columns: repeat(3, 1fr); gap: 6px 10px;
+    padding: 12px; border-bottom: 1px solid var(--line); }
+  tr.item > td { border: 0; padding: 0; text-align: left; }
+  tr.item > td.c-no, tr.item > td.wide { display: none !important; }
+  tr.item > td.c-tier, tr.item > td.c-model { grid-column: 1 / -1; }
+  .no-m { display: inline; color: var(--ink2); font-weight: 700; margin-right: 8px; }
+  tr.item > td[data-label]::before { content: attr(data-label); display: block; color: var(--ink2); font-size: 12px; }
+  .mag { justify-content: flex-start; }
+  .mag .track { display: none; }
+  tr.more > td { border-bottom: 1px solid var(--line); }
+  table.recent, table.recent tbody { display: block; }
+  table.recent tr { display: grid; grid-template-columns: auto auto 1fr auto; gap: 2px 10px;
+    padding: 8px 0; border-bottom: 1px dashed var(--line); }
+  table.recent td { border: 0; padding: 0; }
+  table.recent td.r-title { grid-column: 1 / -1; grid-row: 2; }
+  table.recent td.r-price { grid-column: 3; text-align: right; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>商品棚の優良候補</h1>
+  <p class="sub" id="sub"></p>
+  <div id="sample"></div>
+  <div class="tiles" id="tiles"></div>
+  <details class="rule">
+    <summary>数え方と印の決まり</summary>
+    <ul id="rule"></ul>
+  </details>
+  <div class="bar-row">
+    <div class="seg" role="group" aria-label="期間">
+      <button type="button" data-win="d30" aria-pressed="true" id="b30"></button>
+      <button type="button" data-win="all" aria-pressed="false">記録の全部</button>
+    </div>
+    <div class="seg" role="group" aria-label="印でしぼる">
+      <button type="button" data-tier="" aria-pressed="true">全部</button>
+      <button type="button" data-tier="◎" aria-pressed="false">◎ 優良</button>
+      <button type="button" data-tier="○" aria-pressed="false">○ 候補</button>
+      <button type="button" data-tier="△" aria-pressed="false">△ 利益不明</button>
+    </div>
+    <input type="search" id="q" placeholder="型番・ASIN・メーカーで探す" aria-label="型番・ASIN・メーカーで探す">
+    <label class="sortbox">並び <select id="sort" aria-label="並び"></select></label>
+    <span class="count" id="count"></span>
+  </div>
+  <div id="list"></div>
+  <p class="foot" id="foot"></p>
+</div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+(function () {
+  'use strict';
+  var D = JSON.parse(document.getElementById('data').textContent);
+  var M = D.meta, R = M.rule;
+  var state = { win: 'd30', tier: '', q: '', sort: 'rank', dir: 1, open: {} };
+  var TIER_NAME = { '◎': '◎ 優良', '○': '○ 候補', '△': '△ 利益不明', '－': '－' };
+  var TIER_CLASS = { '◎': 't0', '○': 't1', '△': 't2', '－': 't3' };
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+  function yen(v) { return v === null || v === undefined ? null : v.toLocaleString('ja-JP') + '円'; }
+  function money(td, v, signed) {
+    if (v === null || v === undefined) { td.appendChild(el('span', 'na', '—')); return; }
+    var s = el('span', signed ? (v >= R.good_profit ? 'plus' : (v < 0 ? 'minus' : '')) : '');
+    s.textContent = (signed && v > 0 ? '+' : '') + yen(v);
+    td.appendChild(s);
+  }
+  function safeUrl(u) { return /^https?:\/\//i.test(u || '') ? u : ''; }
+  function link(text, url) {
+    var a = el('a', '', text);
+    a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    a.addEventListener('click', function (ev) { ev.stopPropagation(); });
+    return a;
+  }
+
+  // 頭の部分
+  document.getElementById('sub').textContent =
+    '作った時刻 ' + M.made_at + '　／　記録 ' + (M.first_hit || '—') + ' 〜 ' + (M.last_hit || '—') +
+    '（' + M.span_days + '日分）';
+  if (M.sample) {
+    document.getElementById('sample').appendChild(
+      el('div', 'sample', '見本です（作り物のデータ）。本物の記録を読むと、この帯は消えます。'));
+  }
+  document.getElementById('b30').textContent = '最近' + M.days + '日';
+  var tiles = [
+    ['◎ 優良', M.good, 'よく鳴って利益が取れる型番'],
+    ['○ 候補', M.maybe, '利益が取れる出品が1個以上'],
+    ['最近' + M.days + '日に鳴った型番', M.items_30, '記録の全部では ' + M.items],
+    ['最近' + M.days + '日の通知', M.rings_30, '記録の全部では ' + M.rings_all + ' 回']
+  ];
+  tiles.forEach(function (t) {
+    var d = el('div', 'tile');
+    d.appendChild(el('div', 'k', t[0]));
+    d.appendChild(el('div', 'v', Number(t[1]).toLocaleString('ja-JP')));
+    d.appendChild(el('div', 'n', t[2]));
+    document.getElementById('tiles').appendChild(d);
+  });
+  [
+    '出品の数 = 同じ出品が値下げで何回鳴っても1個と数えた数。通知の回数は鳴った回数そのまま。',
+    '見込み利益 = 仕入目標 + （想定売値の' + Math.round(R.margin_rate * 100) + '% と ' +
+      yen(R.min_gross) + ' の大きい方。想定売値が' + yen(R.low_sell_line) + '以下なら ' +
+      yen(R.min_gross_low) + '） − 出品の値段。売値は商品棚の想定売値（売れ値相場ではない）。',
+    '利益が取れる出品 = 見込み利益が ' + yen(R.good_profit) + ' 以上の出品。',
+    '◎ 優良 = 最近' + M.days + '日の出品が ' + R.good_listings + '個以上・利益が取れる出品が ' +
+      R.good_ok + '個以上・平均の見込み利益が ' + yen(R.good_profit) + ' 以上。',
+    '○ 候補 = 利益が取れる出品が1個以上。　△ 利益不明 = 商品棚の控えと結べず利益が出せない。',
+    '見込み利益の合計 = 鳴った出品を全部その値段で買えた時の合計（赤字の出品は足さない）。',
+    'オークションは値段と利益の計算に入れない。',
+    '「別物かも」= 題名に型番が見当たらない出品が半分以上ある型番。◎ にはしない。'
+  ].forEach(function (t) { document.getElementById('rule').appendChild(el('li', '', t)); });
+  document.getElementById('foot').textContent =
+    '元の記録: 爆速通知の hits.csv（リスト=商品棚）。読むだけで、何も書き換えていません。商品棚の控え ' +
+    M.shelf_rows + ' 行と型番で結んでいます。';
+
+  var COLS = [
+    { k: 'rank', t: '順位', m: 'おすすめの順', get: function (i) { return i.no; } },
+    { k: 'tier', t: '印', l: true },
+    { k: 'model', t: '型番', l: true, get: function (i) { return i.model.toLowerCase(); } },
+    { k: 'listings', t: '出品の数', get: function (i, w) { return i[w].listings; }, desc: true },
+    { k: 'ok', t: '利益が取れる', get: function (i, w) { return i[w].ok; }, desc: true },
+    { k: 'avg', t: '平均の見込み利益', m: '平均の見込み利益が大きい順', get: function (i, w) { return i[w].avg_profit; }, desc: true },
+    { k: 'sum', t: '見込み利益の合計', m: '見込み利益の合計が大きい順', get: function (i, w) { return i[w].profit_sum; }, desc: true, wide: true },
+    { k: 'price', t: '平均の値段', m: '平均の値段が安い順', get: function (i, w) { return i[w].avg_price; }, wide: true },
+    { k: 'last', t: '最後に鳴った日', m: '新しく鳴った順', get: function (i) { return i.last; }, desc: true, wide: true }
+  ];
+
+  function rows() {
+    var w = state.win, q = state.q.trim().toLowerCase();
+    var out = D.items.filter(function (i) {
+      if (w === 'd30' && i.d30.listings === 0) return false;
+      if (state.tier && i.tier !== state.tier) return false;
+      if (q) {
+        var hay = (i.model + ' ' + i.asin + ' ' + i.cand.join(' ') + ' ' + i.maker + ' ' + i.name).toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+    var col = COLS.filter(function (c) { return c.k === state.sort; })[0];
+    if (col && col.get) {
+      out.sort(function (a, b) {
+        var x = col.get(a, w), y = col.get(b, w);
+        if (x === null || x === undefined) return 1;
+        if (y === null || y === undefined) return -1;
+        if (x < y) return -state.dir;
+        if (x > y) return state.dir;
+        return a.no - b.no;
+      });
+    }
+    return out;
+  }
+
+  function itemRow(i, w, max) {
+    var s = i[w];
+    var tr = el('tr', 'item');
+    tr.tabIndex = 0;
+    tr.setAttribute('aria-expanded', state.open[i.key] ? 'true' : 'false');
+    tr.appendChild(el('td', 'c-no', i.no));
+
+    var td = el('td', 'l c-tier');
+    td.appendChild(el('span', 'no-m', i.no + '位'));
+    td.appendChild(el('span', 'tier ' + TIER_CLASS[i.tier], TIER_NAME[i.tier]));
+    tr.appendChild(td);
+
+    td = el('td', 'l c-model');
+    td.appendChild(el('div', 'model', i.model || '（型番なし）'));
+    var meta = el('div', 'meta');
+    if (i.rank) meta.appendChild(el('span', 'chip', 'ランク ' + i.rank));
+    if (i.maker) meta.appendChild(document.createTextNode(i.maker + '　'));
+    if (i.asin) {
+      meta.appendChild(link('Amazon', 'https://www.amazon.co.jp/dp/' + encodeURIComponent(i.asin)));
+      meta.appendChild(document.createTextNode('・'));
+      meta.appendChild(link('Keepa', 'https://keepa.com/#!product/5-' + encodeURIComponent(i.asin)));
+    } else if (i.cand.length) {
+      meta.appendChild(document.createTextNode('同じ型番の ASIN が ' + i.cand.length + ' 個'));
+    } else {
+      meta.appendChild(document.createTextNode('商品棚の控えと結べない'));
+    }
+    td.appendChild(meta);
+    if (i.mismatch >= R.mismatch_rate) {
+      var f = el('div', 'flag');
+      f.appendChild(el('b', '', '⚠ 別物かも'));
+      f.appendChild(document.createTextNode('（題名に型番なし ' + Math.round(i.mismatch * 100) + '%）'));
+      td.appendChild(f);
+    }
+    tr.appendChild(td);
+
+    td = el('td'); td.setAttribute('data-label', '出品の数');
+    var mag = el('div', 'mag');
+    var track = el('div', 'track'), fill = el('div', 'fill');
+    fill.style.width = (max ? Math.max(4, Math.round(s.listings / max * 100)) : 0) + '%';
+    track.appendChild(fill); mag.appendChild(track);
+    mag.appendChild(el('span', 'big', s.listings + '個'));
+    td.appendChild(mag);
+    td.appendChild(el('div', 'meta', '通知 ' + s.rings + '回' + (w === 'all' ? '・月に約' + i.per_month + '個' : '')));
+    tr.appendChild(td);
+
+    td = el('td'); td.setAttribute('data-label', '利益が取れる');
+    td.appendChild(el('span', 'big', s.ok + '個'));
+    if (s.profit_n) td.appendChild(el('div', 'meta', s.profit_n + '個のうち'));
+    tr.appendChild(td);
+
+    td = el('td', 'big'); td.setAttribute('data-label', '平均の見込み利益'); money(td, s.avg_profit, true); tr.appendChild(td);
+    td = el('td', 'wide'); money(td, s.profit_n ? s.profit_sum : null, false); tr.appendChild(td);
+    td = el('td', 'wide'); money(td, s.avg_price, false);
+    if (i.need !== null && i.need !== undefined) td.appendChild(el('div', 'meta', '目標 ' + yen(i.need)));
+    tr.appendChild(td);
+    tr.appendChild(el('td', 'wide', i.last.slice(5)));
+
+    function toggle() { state.open[i.key] = !state.open[i.key]; render(); }
+    tr.addEventListener('click', toggle);
+    tr.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); }
+    });
+    return tr;
+  }
+
+  function moreRow(i, w) {
+    var s = i[w];
+    var tr = el('tr', 'more'), td = el('td');
+    td.colSpan = COLS.length;
+    var kv = el('div', 'kv');
+    function add(k, v) {
+      var s = el('span'); s.appendChild(document.createTextNode(k + ' '));
+      s.appendChild(el('b', '', v)); kv.appendChild(s);
+    }
+    add('見込み利益の合計', s.profit_n ? yen(s.profit_sum) : '—');
+    add('平均の値段', yen(s.avg_price) || '—');
+    add('最後に鳴った日', i.last);
+    add('想定売値', yen(i.sell) || '—');
+    add('仕入目標', yen(i.need) || '—');
+    add('一番安かった値段', yen(i.all.min_price) || '—');
+    add('見込み利益の真ん中', yen(i.all.med_profit) || '—');
+    add('一番大きい見込み利益', yen(i.all.max_profit) || '—');
+    add('メルカリ', (i.sites['メルカリ'] || 0) + '個');
+    add('ヤフフリ', (i.sites['ヤフフリ'] || 0) + '個');
+    add('記録の全部', i.all.listings + '個（通知 ' + i.all.rings + '回・月に約' + i.per_month + '個）');
+    add('初めて鳴った日', i.first);
+    td.appendChild(kv);
+    var t = el('table', 'recent'), tb = el('tbody');
+    i.recent.forEach(function (x) {
+      var r = el('tr');
+      r.appendChild(el('td', 'l', x.ts));
+      r.appendChild(el('td', 'l', x.site + (x.auction ? '（オークション）' : '')));
+      var c = el('td', 'l r-title');
+      var u = safeUrl(x.url);
+      if (u) c.appendChild(link(x.title || '（題名なし）', u)); else c.textContent = x.title || '（題名なし）';
+      if (!x.model_ok) c.appendChild(el('span', 'meta', '　題名に型番なし'));
+      if (x.rings > 1) c.appendChild(el('span', 'meta', '　' + x.rings + '回鳴った'));
+      r.appendChild(c);
+      var p = el('td', 'r-price'); money(p, x.price, false); r.appendChild(p);
+      var g = el('td'); money(g, x.auction ? null : x.profit, true); r.appendChild(g);
+      tb.appendChild(r);
+    });
+    t.appendChild(tb); td.appendChild(t);
+    tr.appendChild(td);
+    return tr;
+  }
+
+  function render() {
+    var w = state.win, list = rows();
+    var box = document.getElementById('list');
+    box.textContent = '';
+    document.getElementById('count').textContent = list.length + ' 型番';
+    document.getElementById('sort').value = state.sort;
+    if (!list.length) {
+      box.appendChild(el('div', 'empty', D.items.length
+        ? 'この絞り込みに当たる型番はありません。'
+        : '商品棚の通知の記録がまだありません。'));
+      return;
+    }
+    var max = list.reduce(function (m, i) { return Math.max(m, i[w].listings); }, 0);
+    var t = el('table', 'main'), th = el('thead'), hr = el('tr');
+    COLS.forEach(function (c) {
+      var h = el('th', (c.l ? 'l ' : '') + (c.wide ? 'wide' : ''));
+      h.scope = 'col';
+      if (c.get) {
+        var b = el('button', '', c.t + (state.sort === c.k ? (state.dir > 0 ? ' ▲' : ' ▼') : ''));
+        b.type = 'button';
+        b.addEventListener('click', function () {
+          if (state.sort === c.k) state.dir = -state.dir;
+          else { state.sort = c.k; state.dir = c.desc ? -1 : 1; }
+          render();
+        });
+        h.appendChild(b);
+        if (state.sort === c.k) h.setAttribute('aria-sort', state.dir > 0 ? 'ascending' : 'descending');
+      } else {
+        h.textContent = c.t;
+      }
+      hr.appendChild(h);
+    });
+    th.appendChild(hr); t.appendChild(th);
+    var tb = el('tbody');
+    list.forEach(function (i) {
+      tb.appendChild(itemRow(i, w, max));
+      if (state.open[i.key]) tb.appendChild(moreRow(i, w));
+    });
+    t.appendChild(tb);
+    box.appendChild(t);
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('.seg button'), function (b) {
+    b.addEventListener('click', function () {
+      var k = b.hasAttribute('data-win') ? 'win' : 'tier';
+      state[k] = b.getAttribute('data-' + k);
+      Array.prototype.forEach.call(b.parentNode.children, function (o) {
+        o.setAttribute('aria-pressed', o === b ? 'true' : 'false');
+      });
+      render();
+    });
+  });
+  var sel = document.getElementById('sort');
+  COLS.forEach(function (c) {
+    if (!c.get) return;
+    var o = el('option', '', c.m || (c.t + (c.desc ? 'が多い順' : 'の順')));
+    o.value = c.k; sel.appendChild(o);
+  });
+  sel.addEventListener('change', function () {
+    var c = COLS.filter(function (x) { return x.k === sel.value; })[0];
+    state.sort = c.k; state.dir = c.desc ? -1 : 1; render();
+  });
+  document.getElementById('q').addEventListener('input', function (ev) { state.q = ev.target.value; render(); });
+  render();
+})();
+</script>
+</body>
+</html>

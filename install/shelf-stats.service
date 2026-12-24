@@ -1,0 +1,10 @@
+# 見本（富士通の systemd 用）。パスは置いた場所に合わせて直す。
+[Unit]
+Description=商品棚の通知の集計（優良候補のページを作り直す）
+
+[Service]
+Type=oneshot
+Environment=LOGS=%h/Applications/mercari-flea-notify/logs
+Environment=OUT=%h/Applications/shelf-stats/out
+ExecStart=%h/Applications/shelf-stats/install/run.sh
+Nice=10
