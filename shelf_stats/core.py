@@ -76,11 +76,15 @@ HIT_ALIASES = {
 # 「含む」で当てる時に、この字が入った見出しは取らない（取り違えの元）
 HIT_EXCLUDE = {
     "ts": ["出品", "更新", "売"],
-    "target": ["利益", "率"],
-    "price": ["元", "前", "旧", "開始", "目標", "売", "相場"],
-    "profit": ["率", "目標"],
+    "model": ["ng", "除外", "必須"],
+    "title": ["amazon", "アマゾン"],
+    "target": ["利益", "率", "差"],
+    "price": ["元", "前", "旧", "開始", "目標", "売", "相場", "amazon", "アマゾン", "新品", "参考",
+              "最低", "最高", "平均", "差", "定価"],
+    "profit": ["率", "目標", "最低", "粗"],
     "sell": ["日", "数"],
-    "url": ["画像", "写真"],
+    "url": ["画像", "写真", "検索", "image", "img", "thumb", "サムネ", "出品者", "amazon",
+            "アマゾン", "keepa"],
 }
 # これが無いと数えられない列
 REQUIRED = ("ts", "list", "model", "url", "price")
@@ -230,8 +234,11 @@ def site_of(site, url) -> str:
 # hits.csv を読む
 # ---------------------------------------------------------------------------
 
-def map_header(header, aliases=HIT_ALIASES, override=None):
+def map_header(header, aliases=HIT_ALIASES, override=None, fuzzy=None):
     """見出しの行から「項目 → 何列目か」を作る。
+
+    fuzzy にリストを渡すと、名前がぴったりでなく「含む」で当てた項目の名前を入れる
+    （取り違えているかもしれないので、使う側が知らせに出す）。
 
     override は {"price": "値段の列の名前"} か {"price": 5}（0 から数えた列）。
     番号は見出しより後ろでもよい（後から足された列を指せる）。
@@ -281,12 +288,32 @@ def map_header(header, aliases=HIT_ALIASES, override=None):
             if hit:
                 out[field] = hit[0]
                 used.add(hit[0])
+                if fuzzy is not None:
+                    fuzzy.append(field)
                 break
     return out
 
 
+def check_override(override):
+    """--columns の中身の形を確かめる（まちがいは ValueError）。見出しとは比べない。"""
+    if override is None:
+        return
+    if not isinstance(override, dict):
+        raise ValueError("--columns は {\"項目\": \"列の名前か番号\"} の形で")
+    map_header([], HIT_ALIASES, {k: v for k, v in override.items() if not isinstance(v, str)})
+    for k in override:
+        if k not in HIT_ALIASES:
+            raise ValueError("--columns の項目「%s」は知らない名前です（使える名前: %s）"
+                             % (k, "・".join(HIT_ALIASES)))
+
+
+_LIST_NAMES = frozenset(norm(a) for a in HIT_ALIASES["list"])
+
+
 def _is_header_row(r) -> bool:
     """記録の途中に入った見出しの行か。"""
+    if not any(norm(c) in _LIST_NAMES for c in r):     # 早い見分け（1行ずつ全部は当てない）
+        return False
     try:
         m = map_header(r)
     except ValueError:
@@ -319,13 +346,29 @@ def read_lines(path):
         try:
             s = b.decode("utf-8")
         except UnicodeDecodeError:
-            s = b.decode("cp932", errors="replace")
+            s = _decode_odd(b)
             mixed += 1
         out.append(s.rstrip("\r") + "\n")
     return out, partial, mixed
 
 
+def _decode_odd(b):
+    """UTF-8 として読めない1行を読む。
+
+    こわれた字が少しだけの UTF-8 の行（半分で切れた絵文字など）を、丸ごと cp932 として
+    読むと全部の字が化けて「商品棚」も読めなくなる。UTF-8 として読めない所が、英数でない
+    バイトの 1/4 以下なら UTF-8 の行と見て、こわれた所だけ「?」の印にする。
+    """
+    u = b.decode("utf-8", errors="replace")
+    high = sum(1 for c in b if c >= 0x80)
+    if u.count("\ufffd") * 4 <= high:
+        return u
+    return b.decode("cp932", errors="replace")
+
+
 _HUGE_FIELD = 20000
+_ASIN_RE = re.compile(r"[A-Z0-9]{10}")
+_ROW_START_RE = re.compile(r"\n\d{4}[-/]\d{1,2}[-/]\d{1,2}[T ]\d{1,2}:\d{2}")
 
 
 def read_hits_file(path, cfg, override=None):
@@ -337,7 +380,8 @@ def read_hits_file(path, cfg, override=None):
     """
     info = {"file": os.path.basename(path), "rows": 0, "shelf_rows": 0, "skipped": 0,
             "partial": 0, "mixed": 0, "longer": 0, "shorter": 0, "reheader": 0,
-            "header": None, "mapping": {}, "problem": "", "warnings": []}
+            "shelf_shorter": 0, "shifted": 0, "asin_bad": 0, "swallowed": 0,
+            "header": None, "mapping": {}, "fuzzy": {}, "problem": "", "warnings": []}
     try:
         lines, info["partial"], info["mixed"] = read_lines(path)
     except OSError as e:
@@ -355,13 +399,19 @@ def read_hits_file(path, cfg, override=None):
         return [], info
 
     ov = override or {}
+    fuzzy = []
     headerless = (bool(ov) and all(isinstance(ov.get(k), int) for k in REQUIRED)
                   and ov["ts"] < len(first) and parse_ts(first[ov["ts"]]) is not None)
     if headerless:
         header, mapping, pending = None, dict((k, v) for k, v in ov.items() if isinstance(v, int)), [first]
     else:
         header, pending = first, []
-        mapping = map_header(header, HIT_ALIASES, override)
+        try:
+            mapping = map_header(header, HIT_ALIASES, override, fuzzy)
+        except ValueError as e:              # --columns の名前がこのファイルの見出しに無い
+            info["header"] = header
+            info["problem"] = str(e)
+            return [], info
     info["header"] = header
 
     def describe(mp, hd):
@@ -369,6 +419,7 @@ def read_hits_file(path, cfg, override=None):
                 for k, v in mp.items()}
 
     info["mapping"] = describe(mapping, header)
+    info["fuzzy"] = {k: info["mapping"][k] for k in fuzzy}
     missing = [k for k in REQUIRED if k not in mapping]
     if missing:
         info["problem"] = ("見つからない列: %s（見出しの名前が違うか、1行目が見出しでない）。"
@@ -405,9 +456,15 @@ def read_hits_file(path, cfg, override=None):
             if ts is None and _is_header_row(r):
                 # 途中でもう一度見出しが書かれた（列が足された時など）→ そこから当て直す
                 header = r
-                mapping = map_header(header, HIT_ALIASES, override)
+                fuzzy = []
+                try:
+                    mapping = map_header(header, HIT_ALIASES, override, fuzzy)
+                except ValueError as e:
+                    info["problem"] = "途中の見出し: %s" % e
+                    return [], info
                 info["reheader"] += 1
                 info["mapping"] = describe(mapping, header)
+                info["fuzzy"].update({k: info["mapping"][k] for k in fuzzy})
                 missing = [k for k in REQUIRED if k not in mapping]
                 if missing:
                     info["problem"] = ("途中の見出しで見つからない列: "
@@ -428,11 +485,27 @@ def read_hits_file(path, cfg, override=None):
             if ts is None:
                 info["skipped"] += 1
                 continue
+            # 閉じていない引用符が、次の行を題名の中へ飲みこんだ形（中に「改行＋時刻」がある）
+            eaten = sum(len(_ROW_START_RE.findall(c)) for c in r if "\n" in c)
+            if eaten:
+                info["swallowed"] += eaten
+            if header is not None and len(r) < len(header):
+                info["shelf_shorter"] += 1
+            if url and not re.match(r"https?://", url, re.I):
+                # URL の列に URL でない物が入っている＝この行は列がずれている。数えない
+                # （数えると、別々の出品が「同じ URL」として1つにまとまってしまう）
+                info["shifted"] += 1
+                continue
             price = to_int(cell(r, "price"))
-            if not re.match(r"https?://", url, re.I):
+            if not url:
                 url_bad += 1
             if price is None:
                 price_bad += 1
+            asin = cell(r, "asin").strip().upper()
+            if asin and not _ASIN_RE.fullmatch(asin):
+                # ASIN の形でない物（ずれた列の「1」や「-」）を、まとめる鍵に使わない
+                info["asin_bad"] += 1
+                asin = ""
             rows.append({
                 "ts": ts,
                 "site": site_of(cell(r, "site"), url),
@@ -441,7 +514,7 @@ def read_hits_file(path, cfg, override=None):
                 "price": price,
                 "target": to_int(cell(r, "target")),
                 "url": url,
-                "asin": cell(r, "asin").strip().upper(),
+                "asin": asin,
                 "profit": to_int(cell(r, "profit")),
                 "sell": to_int(cell(r, "sell")),
                 "urgent": truthy(cell(r, "urgent")),
@@ -453,17 +526,42 @@ def read_hits_file(path, cfg, override=None):
     n = len(rows)
     info["shelf_rows"] = n
     # 列がずれていないかの確かめ（ずれたまま数えない）
-    if n >= 5 and url_bad > n * 0.5:
+    shifted, seen_all = info["shifted"], n + info["shifted"]
+    if seen_all >= 5 and (shifted + url_bad) > seen_all * 0.5:
         info["problem"] = ("URL の列の中身が URL でない行が %d／%d。列がずれているかも"
-                           "（--columns で教えてください）" % (url_bad, n))
+                           "（--columns で教えてください）" % (shifted + url_bad, seen_all))
     elif n >= 5 and price_bad > n * 0.5:
         info["problem"] = ("値段の列が数字でない行が %d／%d。列がずれているかも"
                            "（--columns で教えてください）" % (price_bad, n))
     if info["problem"]:
         info["shelf_rows"] = 0
         return [], info
-    if info["longer"] and not override:
-        miss = [k for k in ("urgent", "auction") if k not in mapping]
+    for k, name in sorted(info["fuzzy"].items()):
+        info["warnings"].append(
+            "見出し「%s」を「%s」として読んだ（呼び名がぴったりでない）。違う時は --columns で"
+            "教える・合っている時は呼び名の表（HIT_ALIASES）に足すとこの知らせは消える"
+            % (name, HIT_ALIASES[k][0]))
+    if shifted:
+        info["warnings"].append(
+            "URL の列に URL でない物が入った商品棚の行が %d 行（列がずれた行かも）。数えていない" % shifted)
+    if info["shelf_shorter"]:
+        info["warnings"].append(
+            "見出しより列が少ない商品棚の行が %d 行（古い形の行かも）。列が途中に足された形だと、"
+            "その行は緊急・オークションなどをずれて読む" % info["shelf_shorter"])
+    if info["asin_bad"]:
+        info["warnings"].append(
+            "ASIN の列の中身が ASIN の形でない商品棚の行が %d 行（ASIN なしとして型番でまとめた）"
+            % info["asin_bad"])
+    if price_bad:
+        info["warnings"].append(
+            "値段が読めない商品棚の行が %d 行（出品としては数えるが、値段と利益の計算には入らない）"
+            % price_bad)
+    if info["swallowed"]:
+        info["warnings"].append(
+            "引用符がこわれていて、後ろの行（%d 行ぶん）を題名の中へ飲みこんだ行がある。"
+            "その行ぶんは数えられていない" % info["swallowed"])
+    miss = [k for k in ("urgent", "auction") if k not in mapping]
+    if info["longer"] and (miss or not override):
         info["warnings"].append(
             "見出しより列が多い行が %d 行（後から列が足された形かも）。%s"
             "見出しに無い列は --columns で番号を教えると読める" % (
@@ -471,7 +569,8 @@ def read_hits_file(path, cfg, override=None):
                 "「%s」の列が読めていない。" % "・".join(
                     HIT_ALIASES[k][0] for k in miss) if miss else ""))
     if info["mixed"]:
-        info["warnings"].append("UTF-8 でない行が %d 行（cp932 として読んだ）" % info["mixed"])
+        info["warnings"].append("UTF-8 として読めない字がある行が %d 行（cp932 として読むか、"
+                                "こわれた字だけ印に替えて読んだ）" % info["mixed"])
     if info["skipped"]:
         info["warnings"].append("時刻が読めずにとばした商品棚の行が %d 行" % info["skipped"])
     if url_bad:
@@ -592,6 +691,7 @@ class Shelf:
         self.by_asin = {}
         self.by_whole = defaultdict(list)     # 型番の欄そのまま
         self.by_part = defaultdict(list)      # 「、」「/」などで分けた1つずつ
+        self._memo = {}
         seen_whole, seen_part = set(), set()
         for e in entries:
             self.rows += 1
@@ -624,11 +724,14 @@ class Shelf:
             e = self.by_asin.get(asin)
             return e, [asin]
         k = model_key(model)
+        memo = self._memo.get((k, target))
+        if memo is None:
+            memo = self._memo[(k, target)] = self._find_model(k, target)
+        return memo
+
+    def _find_model(self, k, target):
         cands = self.by_whole.get(k) or self.by_part.get(k) or []
-        asins = []
-        for c in cands:
-            if c["asin"] and c["asin"] not in asins:
-                asins.append(c["asin"])
+        asins = list(dict.fromkeys(c["asin"] for c in cands if c["asin"]))
         if len(cands) == 1:
             return cands[0], asins
         if not cands:
@@ -728,13 +831,13 @@ def aggregate(rows, shelf=None, cfg=None, now=None, infos=None, warnings=None):
         key = asin or ("kw:" + model_key(r["model"]))
         g = groups.get(key)
         if g is None:
-            g = groups[key] = {"key": key, "asin": asin, "cand": [], "entry": entry,
-                               "models": Counter(), "listings": {}}
+            g = groups[key] = {"key": key, "asin": asin, "cand": {}, "entry": entry,
+                               "models": Counter(), "listings": {}, "cand_last": None}
         if entry:
             g["entry"] = entry               # 新しい通知の時の行を使う
-        for a in cand:
-            if a not in g["cand"]:
-                g["cand"].append(a)
+        if cand is not g["cand_last"]:       # 同じ並びを何度も足し直さない
+            g["cand"].update(dict.fromkeys(cand))
+            g["cand_last"] = cand
         if r["model"]:
             g["models"][r["model"]] += 1
 
@@ -776,8 +879,9 @@ def aggregate(rows, shelf=None, cfg=None, now=None, infos=None, warnings=None):
         sites = Counter(x["site"] for x in ls)
         model = g["models"].most_common(1)[0][0] if g["models"] else (entry.get("model") or "")
         first = min(x["rings"][0] for x in ls)
-        # 月に何個出るか = その型番が初めて鳴った日からの平均（30日より短い時は30日で割る）
-        own_days = max(float(cfg["days"]), (now - first).total_seconds() / 86400)
+        # 月に何個出るか = その型番が初めて鳴った日からの平均（30日より短い時は30日で割る。
+        # 「最近」の日数（--days）を変えても、ここは30日のまま）
+        own_days = max(30.0, (now - first).total_seconds() / 86400)
         months = defaultdict(lambda: {"rings": 0, "new": 0})
         for x in ls:
             months[x["rings"][0].strftime("%Y-%m")]["new"] += 1
@@ -786,7 +890,7 @@ def aggregate(rows, shelf=None, cfg=None, now=None, infos=None, warnings=None):
         items.append({
             "key": g["key"],
             "asin": g["asin"],
-            "cand": g["cand"] if not g["asin"] else [],
+            "cand": list(g["cand"]) if not g["asin"] else [],
             "model": model,
             "maker": entry.get("maker", ""),
             "name": entry.get("name", ""),
@@ -855,13 +959,19 @@ def aggregate(rows, shelf=None, cfg=None, now=None, infos=None, warnings=None):
 # CSV（スプシに貼れる形）
 # ---------------------------------------------------------------------------
 
-CSV_HEAD = ["順位", "印", "型番", "ASIN", "メーカー", "ランク",
-            "通知回数(30日)", "出品の数(30日)", "利益が取れる出品(30日)",
-            "平均の見込み利益(30日)", "見込み利益の真ん中(30日)", "見込みの合計(30日・真ん中×個数)",
+def csv_head(days=30):
+    d = "%d日" % days
+    return ["順位", "印", "型番", "ASIN", "メーカー", "ランク",
+            "通知回数(%s)" % d, "出品の数(%s)" % d, "利益が取れる出品(%s)" % d,
+            "平均の見込み利益(%s)" % d, "見込み利益の真ん中(%s)" % d,
+            "見込みの合計(%s・真ん中×個数)" % d,
             "通知回数(累計)", "出品の数(累計)", "月あたりの出品(初めて鳴った日から)",
             "平均の見込み利益(累計)", "平均の出品の値段(累計)", "一番安い値段(累計)",
             "仕入目標(今の控え)", "想定売値(今の控え)", "最後に鳴った日",
             "メルカリ(累計)", "ヤフフリ(累計)", "題名に型番なしの割合(累計)", "Amazon", "Keepa"]
+
+
+CSV_HEAD = csv_head()
 
 
 def _blank(v):
@@ -875,7 +985,7 @@ def _text(v):
 
 
 def csv_rows(result):
-    yield CSV_HEAD
+    yield csv_head(result["meta"].get("days", 30))
     for i in result["items"]:
         a = i["asin"]
         d, al = i["d30"], i["all"]
@@ -891,6 +1001,13 @@ def csv_rows(result):
                "https://keepa.com/#!product/5-" + a if a else ""]
 
 
+def csv_text(result) -> str:
+    import io
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\r\n").writerows(csv_rows(result))
+    return buf.getvalue()
+
+
 def write_csv(result, path):
     with open(path, "w", encoding="utf-8-sig", errors="replace", newline="") as f:
-        csv.writer(f).writerows(csv_rows(result))
+        f.write(csv_text(result))

@@ -617,7 +617,7 @@ class TestAggregate(Base):
         self.assertEqual(res["meta"]["rings_all"], 0)
 
 
-class TestCli(Base):
+class CliBase(Base):
     def setUp(self):
         super().setUp()
         self.logs = os.path.join(self.dir, "logs")
@@ -642,6 +642,8 @@ class TestCli(Base):
         with open(os.path.join(self.out, "shelf_stats.json"), encoding="utf-8") as f:
             return json.load(f)["meta"]
 
+
+class TestCli(CliBase):
     def test_build_writes_three_files_and_keeps_logs(self):
         self.put([hit("2026-12-20 10:00:00", title="</script><script>alert(1)</script>",
                       model="=HYPERLINK(\"http://x\")")],
@@ -744,6 +746,314 @@ class TestCli(Base):
         self.assertEqual(rc, 0)
         self.assertIn("当てた列", said)
         self.assertFalse(os.path.exists(self.out))
+
+    def test_detail_lists_every_listing_and_writes_nothing(self):
+        # 突き合わせ用: 1つの型番の出品を全部（ページは5つまで）出す・何も書かない
+        rows = [hit("2026-12-%02d 10:00:00" % d, price=9000 + d, url=urls(d)) for d in range(10, 18)]
+        rows.append(hit("2026-12-20 09:00:00", price=8000, url=urls(10)))      # 値下げでもう一度
+        rows.append(hit("2026-12-21 09:00:00", model="RC-S380", price=1000, target=1300, url=urls(99)))
+        self.put(rows)
+        before = sorted(os.listdir(self.dir))
+        rc, said = quiet(cli.main, ["detail", "--logs", self.logs, "--model", "wh-1000xm4",
+                                    "--now", "2026-12-24 12:00:00"])
+        self.assertEqual(rc, 0)
+        self.assertIn("通知 9 回・出品 8 個", said)
+        self.assertEqual(sum(1 for n in said.splitlines() if "jp.mercari.com/item/m" in n), 8)
+        self.assertIn("8,000円", said)             # 値段は最後に鳴った時の物
+        self.assertIn("｜2回｜", said)
+        self.assertNotIn("RC-S380", said)
+        self.assertEqual(sorted(os.listdir(self.dir)), before)
+        rc, said = quiet(cli.main, ["detail", "--logs", self.logs, "--model", "NAI-MODEL"])
+        self.assertEqual(rc, 1)
+        self.assertIn("見つかりません", said)
+
+
+class TestSecondReview(Base):
+    """確かめの検品（Fable 2回目・中6 低10）で出た形。直す前の形に戻すと落ちる。"""
+
+    def warns(self, res):
+        return " ".join(res["meta"]["warnings"])
+
+    # 中1: --columns を付けると「見出しより列が多い行」の知らせが消えていた
+    def test_longer_rows_still_warn_with_columns(self):
+        head = HEAD[:8]
+        rows = [hit("2026-12-%02d 10:00:00" % d, price=9000, url=urls(d), auction="1")
+                for d in range(10, 16)]
+        res, _ = self.run_agg(rows, SHELF, head=head, override={"price": "価格"})
+        self.assertIn("オークション", self.warns(res))
+        res, _ = self.run_agg(rows, SHELF, head=head, override={"urgent": 8, "auction": 9})
+        self.assertEqual(res["meta"]["warnings"], [])
+
+    # 中2: ASIN の形でない物（ずれた列の「1」「-」）で、別の型番が1つにまとまっていた
+    def test_non_asin_cell_is_not_a_group_key(self):
+        head = HEAD[:8] + ["ASIN"] + HEAD[8:]
+        models = ["WH-1000XM4", "DSC-WX350", "RC-S380", "ATV-SG1", "EOS-KISS"]
+        rows = [hit("2026-12-%02d 10:00:00" % (10 + n), model=m, url=urls(n))[:8] + ["-", "", ""]
+                for n, m in enumerate(models)]
+        res, infos = self.run_agg(rows, [], head=head)
+        self.assertEqual(len(res["items"]), 5)
+        self.assertEqual(infos[0]["asin_bad"], 5)
+        self.assertIn("ASIN の形でない", self.warns(res))
+        rows = [hit("2026-12-10 10:00:00")[:8] + ["b0aaaaaaaa", "", ""]]
+        res, _ = self.run_agg(rows, [], head=head)
+        self.assertEqual(res["items"][0]["asin"], "B0AAAAAAAA")
+        self.assertEqual(res["meta"]["warnings"], [])
+
+    def test_shorter_shelf_rows_warn(self):
+        # 見出しに ASIN が途中で足され、古い行は1列少ない → 緊急が ASIN の列に入る
+        head = HEAD[:8] + ["ASIN"] + HEAD[8:]
+        new = [hit("2026-12-%02d 10:00:00" % d, url=urls(d))[:8] + ["B0AAAAAAAA", "", ""]
+               for d in range(10, 16)]
+        old = [hit("2026-12-%02d 10:00:00" % d, url=urls(d), urgent="1", model=m)
+               for d, m in ((16, "WH-1000XM4"), (17, "DSC-WX350"))]
+        res, infos = self.run_agg(new + old, SHELF, head=head)
+        self.assertEqual(infos[0]["shelf_shorter"], 2)
+        self.assertIn("列が少ない", self.warns(res))
+        self.assertNotIn("1", [i["asin"] for i in res["items"]])
+        # ほかのリストの短い行は、知らせに数えない
+        res, infos = self.run_agg(new + [hit("2026-12-16 10:00:00", lst="マサト")], SHELF, head=head)
+        self.assertEqual(infos[0]["shelf_shorter"], 0)
+        self.assertEqual(res["meta"]["warnings"], [])
+
+    # 中3: URL の列に URL でない物が入った行が、1つの出品にまとまっていた
+    def test_non_url_rows_are_dropped_not_merged(self):
+        old_head = [h for h in HEAD if h != "仕入目標"]
+        good = [[c for k, c in enumerate(hit("2026-12-%02d 10:00:00" % d, url=urls(d))) if k != 6]
+                for d in range(10, 16)]
+        shifted = [hit("2026-12-%02d 10:00:00" % d, url=urls(d)) for d in range(16, 20)]
+        res, infos = self.run_agg(good + shifted, SHELF, head=old_head)
+        i = res["items"][0]
+        self.assertEqual((i["all"]["rings"], i["all"]["listings"]), (6, 6))
+        self.assertEqual(infos[0]["shifted"], 4)
+        self.assertIn("列がずれた行かも", self.warns(res))
+        self.assertNotIn("1行を1つの出品として", self.warns(res))
+        # 行が少ないファイルでも、ずれた行は数えない
+        res, infos = self.run_agg(shifted, SHELF, head=old_head)
+        self.assertEqual(res["items"], [])
+        self.assertEqual(infos[0]["shifted"], 4)
+
+    def test_empty_url_rows_are_one_listing_each(self):
+        rows = [hit("2026-12-%02d 10:00:00" % d, url="") for d in (10, 11)]
+        rows += [hit("2026-12-%02d 10:00:00" % d, url=urls(d)) for d in range(12, 18)]
+        res, _ = self.run_agg(rows, SHELF)
+        self.assertEqual(res["items"][0]["all"]["listings"], 8)
+        self.assertIn("1行を1つの出品として", self.warns(res))
+
+    # 中4: 「含む」で当てた見出しの取り違え
+    def test_fuzzy_lookalikes_are_not_taken(self):
+        m = core.map_header(["時刻", "リスト", "型番", "Amazon価格", "通知価格", "検索URL", "出品のURL"])
+        self.assertEqual((m["price"], m["url"]), (4, 6))
+        for head, field in ((["最低利益"], "profit"), (["粗利益"], "profit"), (["目標との差"], "target"),
+                            (["NGワード"], "model"), (["image_url"], "url"), (["サムネイルURL"], "url"),
+                            (["出品者URL"], "url"), (["新品価格"], "price"), (["参考価格"], "price"),
+                            (["Amazon商品名"], "title")):
+            self.assertNotIn(field, core.map_header(["時刻", "リスト"] + head), head)
+        m = core.map_header(["時刻", "リスト", "NGワード", "検索ワード", "image_url", "item_url"])
+        self.assertEqual((m["model"], m["url"]), (3, 5))
+
+    def test_fuzzy_match_is_told(self):
+        head = ["時刻", "リスト", "サイト", "型番", "タイトル", "通知価格", "仕入目標", "URL", "緊急", "オークション"]
+        res, infos = self.run_agg([hit("2026-12-20 10:00:00")], SHELF, head=head)
+        self.assertEqual(infos[0]["fuzzy"], {"price": "通知価格"})
+        self.assertIn("「通知価格」を「価格」として読んだ", self.warns(res))
+        res, infos = self.run_agg([hit("2026-12-20 10:00:00")], SHELF)       # ぴったりなら知らせない
+        self.assertEqual(infos[0]["fuzzy"], {})
+        self.assertEqual(res["meta"]["warnings"], [])
+
+    # 低4: 同じ言葉を持つ控えの行が多い時に、遅くなっていた
+    def test_many_candidates_is_fast_and_same(self):
+        import time
+        shelf = [shelf_row(asin="B0%08d" % n, model="共通ワード", need=1000 + n) for n in range(1500)]
+        rows = [hit("2026-12-20 10:%02d:%02d" % (n // 60, n % 60), model="共通ワード", target=5,
+                    url=urls(n)) for n in range(1500)]
+        t = time.time()
+        res, _ = self.run_agg(rows, shelf)
+        self.assertLess(time.time() - t, 3)
+        i = res["items"][0]
+        self.assertEqual((i["asin"], len(i["cand"]), i["all"]["listings"]), ("", 1500, 1500))
+
+    # 低5: 時刻が読めない行のたびに、見出しを当て直していた（結果は同じ・途中の見出しは今も読む）
+    def test_header_check_is_cheap_but_still_works(self):
+        self.assertFalse(core._is_header_row(["x"] * 10))
+        self.assertTrue(core._is_header_row(HEAD))
+
+    # 低6: --days を変えた時の、月あたりと CSV の見出し
+    def test_days_does_not_change_per_month_and_csv_says_days(self):
+        rows = [hit("2026-12-22 10:00:00", url=urls(1)), hit("2026-12-23 10:00:00", url=urls(2))]
+        res, _ = self.run_agg(rows, SHELF, cfg={"days": 7})
+        self.assertEqual(res["items"][0]["per_month"], 2.0)
+        head = next(core.csv_rows(res))
+        self.assertIn("通知回数(7日)", head)
+        self.assertNotIn("通知回数(30日)", head)
+
+    # 低8: こわれた字が1つだけの UTF-8 の行を、丸ごと cp932 として読んで落としていた
+    def test_utf8_line_with_one_bad_byte_is_kept(self):
+        def line(row, enc="utf-8"):
+            b = io.StringIO()
+            csv.writer(b, lineterminator="\n").writerow(row)
+            return b.getvalue().encode(enc)
+        bad = line(hit("2026-12-20 10:00:00", url=urls(2), title="ソニー WH-1000XM4 美品Q"))
+        bad = bad.replace(b"Q", b"\xf0\x9f\x98")                     # 半分で切れた絵文字
+        data = line(HEAD) + line(hit("2026-12-19 10:00:00", url=urls(1))) + bad
+        got, infos = core.read_hits([self.write_raw(data)], core.DEFAULTS)
+        self.assertEqual(len(got), 2)
+        self.assertTrue(got[1]["title"].startswith("ソニー WH-1000XM4 美品"))
+        # 字が1つだけの cp932 の行は、今までどおり cp932 として読む
+        self.assertEqual(core._decode_odd("棚".encode("cp932") + b",abc"), "棚,abc")
+
+    # 低9: 値段が読めない行・引用符がこわれた行に、合った知らせが無かった
+    def test_unreadable_price_warns(self):
+        rows = [hit("2026-12-%02d 10:00:00" % d, url=urls(d)) for d in range(10, 16)]
+        rows += [hit("2026-12-%02d 10:00:00" % d, url=urls(d), price="10,000円(税込)") for d in (16, 17)]
+        res, _ = self.run_agg(rows, SHELF)
+        self.assertIn("値段が読めない商品棚の行が 2 行", self.warns(res))
+        self.assertEqual(res["items"][0]["all"]["profit_n"], 6)
+
+    def test_swallowed_rows_warn(self):
+        def line(row):
+            b = io.StringIO()
+            csv.writer(b, lineterminator="\n").writerow(row)
+            return b.getvalue()
+        broken = line(hit("2026-12-12 10:00:00", url=urls(2), title="TITLE")).replace("TITLE", '"こわれた題名')
+        text = (line(HEAD) + line(hit("2026-12-11 10:00:00", url=urls(1))) + broken
+                + line(hit("2026-12-13 10:00:00", url=urls(3)))
+                + line(hit("2026-12-14 10:00:00", url=urls(4), title='閉じる" 題名'))
+                + line(hit("2026-12-15 10:00:00", url=urls(5))))
+        got, infos = core.read_hits([self.write_raw(text.encode("utf-8"))], core.DEFAULTS)
+        self.assertGreaterEqual(infos[0]["swallowed"], 1)
+        self.assertTrue(any("飲みこんだ" in w for w in infos[0]["warnings"]))
+
+
+class TestCliSecondReview(CliBase):
+    # 中5: 商品棚の控えが急に減った・消えた時に、黙って利益が下がっていた
+    def test_shrinking_shelf_is_refused_unless_forced(self):
+        rows = [hit("2026-12-20 10:00:00", url=urls(1)),
+                hit("2026-12-20 11:00:00", url=urls(2), model="DSC-WX350", target=5000, price=3000)]
+        two = [shelf_row(), shelf_row(asin="B0BBBBBBBB", model="DSC-WX350", need=5000, sell=9000),
+               shelf_row(asin="B0CCCCCCCC", model="RC-S380", need=1300, sell=4200)]
+        self.put(rows, shelf=two)
+        self.assertEqual(self.build()[0], 0)
+        self.assertEqual(self.meta()["shelf_rows"], 3)
+        self.put(rows, shelf=two[1:2])
+        rc, said = self.build()
+        self.assertEqual(rc, 2)
+        self.assertIn("控えの行が前の半分より少ない", said)
+        self.assertEqual(self.meta()["shelf_rows"], 3)                 # 前のページのまま
+        os.unlink(os.path.join(self.logs, "shelf_cache.json"))         # 控えが一時だけ無い
+        self.assertEqual(self.build()[0], 2)
+        self.assertEqual(self.meta()["shelf_rows"], 3)
+        self.assertEqual(self.build("--force")[0], 0)
+        self.assertEqual(self.meta()["shelf_rows"], 0)
+
+    # 中6: ページが、型番の数だけ重くなっていた
+    def test_page_is_lighter_than_the_data(self):
+        rows = []
+        for d in range(1, 9):                                          # 30日より前に8個・最近は0
+            rows.append(hit("2026-10-%02d 10:00:00" % d, model="OLD-1", url=urls(d)))
+        for d in range(15, 23):
+            rows.append(hit("2026-12-%02d 10:00:00" % d, url=urls(100 + d)))
+        self.put(rows)
+        self.assertEqual(self.build()[0], 0)
+        with open(os.path.join(self.out, "shelf_stats.json"), encoding="utf-8") as f:
+            raw = f.read()
+        self.assertNotIn("\n ", raw)                                   # 字下げなし
+        full = {i["model"]: i for i in json.loads(raw)["items"]}
+        self.assertEqual(len(full["OLD-1"]["recent"]), 5)              # データは全部
+        res = {"meta": json.loads(raw)["meta"], "items": list(full.values())}
+        page = {i["model"]: i for i in cli.page_data(res, None)["items"]}
+        self.assertEqual(len(page["OLD-1"]["recent"]), 1)              # ページは最近鳴っていない物を1つに
+        self.assertEqual(len(page["WH-1000XM4"]["recent"]), 5)
+        with open(os.path.join(self.out, "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("続きを出す", html)
+        self.assertIn("var PAGE = 200", html)
+
+    # 低1: 3つのファイルが食い違わない
+    def test_outputs_are_replaced_together_or_not_at_all(self):
+        self.put([hit("2026-12-%02d 10:00:00" % d, url=urls(d)) for d in range(10, 20)])
+        self.assertEqual(self.build()[0], 0)
+        self.put([hit("2026-12-%02d 10:00:00" % d, url=urls(d)) for d in range(5, 20)])
+        real = cli.HERE
+        cli.HERE = os.path.join(self.dir, "no-such-place")            # ページの型が読めない
+        try:
+            rc, said = self.build()
+        finally:
+            cli.HERE = real
+        self.assertEqual(rc, 2)
+        self.assertIn("作りませんでした", said)
+        self.assertEqual(self.meta()["rings_all"], 10)
+        self.assertEqual(sorted(os.listdir(self.out)),
+                         ["index.html", "shelf_stats.csv", "shelf_stats.json"])
+
+    # 低2: 設定のまちがい・思わぬ止まり方は 2（1 は「作ったが読めないファイルがあった」の意味）
+    def test_bad_settings_stop_with_2(self):
+        self.put([hit("2026-12-20 10:00:00")])
+        cases = {"config": ["[1, 2]", '{"days": "30"}', '{"good_profit": "2000"}', '{"dayz": 30}',
+                            '{"days": 0}', '{"list_name": ""}'],
+                 "columns": ["[1]", '{"nedan": "価格"}', '{"price": 1.5}']}
+        for opt, texts in cases.items():
+            for n, text in enumerate(texts):
+                p = os.path.join(self.dir, "%s%d.json" % (opt, n))
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text)
+                rc, said = self.build("--" + opt, p)
+                self.assertEqual(rc, 2, text)
+                self.assertNotIn("Traceback", said, text)
+        self.assertEqual(self.build("--days", "-5")[0], 2)
+        rc, said = quiet(cli.main, ["build", "--logs", self.logs, "--out", self.out, "--now", "いつか"])
+        self.assertEqual(rc, 2)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_crash_is_2_not_1(self):
+        self.put([hit("2026-12-20 10:00:00")])
+        real = core.aggregate
+        core.aggregate = lambda *a, **k: 1 / 0
+        try:
+            rc, said = self.build()
+        finally:
+            core.aggregate = real
+        self.assertEqual(rc, 2)
+        self.assertIn("思わぬ所で止まりました", said)
+
+    # 低3: 出す先を logs の中にできていた
+    def test_out_inside_logs_is_refused(self):
+        self.put([hit("2026-12-20 10:00:00")])
+        before = sorted(os.listdir(self.logs))
+        for out in (self.logs, os.path.join(self.logs, "page")):
+            rc, said = quiet(cli.main, ["build", "--logs", self.logs, "--out", out])
+            self.assertEqual(rc, 2)
+            self.assertIn("記録のフォルダ", said)
+        rc, _ = quiet(cli.main, ["build", "--hits", os.path.join(self.logs, "hits.csv"),
+                                 "--out", self.logs])
+        self.assertEqual(rc, 2)
+        self.assertEqual(sorted(os.listdir(self.logs)), before)
+
+    # 低7: --columns の名前が古いファイルの見出しに無い時、全部を止めずにそのファイルだけ外す
+    def test_columns_name_missing_in_one_file_is_that_files_problem(self):
+        head2 = [("値段" if h == "価格" else h) for h in HEAD]
+        self.put([hit("2026-12-%02d 10:00:00" % d, url=urls(d)) for d in range(10, 20)], head=head2)
+        self.put([hit("2026-11-01 10:00:00", url=urls(1))], name="hits_2026-11.csv", shelf=None)
+        p = os.path.join(self.dir, "cols.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"price": "値段"}, f, ensure_ascii=False)
+        rc, said = self.build("--columns", p)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.meta()["rings_all"], 10)
+        self.assertTrue(any("hits_2026-11.csv" in w and "値段" in w for w in self.meta()["warnings"]))
+
+    # 低10: inspect が、控えのこわれた字で止まっていた
+    def test_inspect_survives_lone_surrogate(self):
+        self.put([hit("2026-12-20 10:00:00")], shelf=None)
+        with open(os.path.join(self.logs, "shelf_cache.json"), "w", encoding="utf-8") as f:
+            f.write('[{"asin":"B0AAAAAAAA","model":"WH-1000XM4","need":14000,"sell":25000,'
+                    '"maker":"\\ud83d"}]')
+        import subprocess
+        r = subprocess.run([sys.executable, "-m", "shelf_stats", "inspect", "--logs", self.logs],
+                           cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        self.assertIn("商品棚の控え", r.stdout.decode("utf-8", "replace"))
 
 
 if __name__ == "__main__":

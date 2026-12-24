@@ -90,6 +90,7 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
 .recent td.l { word-break: break-all; }
 .kv { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 8px; color: var(--ink2); font-size: 13px; }
 .kv b { color: var(--ink); font-weight: 600; }
+.morebtn { display: block; width: 100%; margin: 12px 0; padding: 14px; font: inherit; font-weight: 600; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
 .empty { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 30px; text-align: center; color: var(--ink2); }
 .foot { color: var(--ink3); font-size: 12px; margin-top: 16px; }
 .no-m, .sortbox { display: none; }
@@ -152,7 +153,8 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
   'use strict';
   var D = JSON.parse(document.getElementById('data').textContent);
   var M = D.meta, R = M.rule;
-  var state = { win: 'd30', tier: '', q: '', sort: 'rank', dir: 1, open: {} };
+  var PAGE = 200;
+  var state = { win: 'd30', tier: '', q: '', sort: 'rank', dir: 1, open: {}, shown: PAGE };
   var TIER_NAME = { '◎': '◎ 優良', '○': '○ 候補', '△': '△ 利益不明', '－': '－' };
   var TIER_CLASS = { '◎': 't0', '○': 't1', '△': 't2', '－': 't3' };
 
@@ -418,7 +420,7 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
         b.addEventListener('click', function () {
           if (state.sort === c.k) state.dir = -state.dir;
           else { state.sort = c.k; state.dir = c.desc ? -1 : 1; }
-          render();
+          reset();
         });
         h.appendChild(b);
         if (state.sort === c.k) h.setAttribute('aria-sort', state.dir > 0 ? 'ascending' : 'descending');
@@ -429,13 +431,21 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
     });
     th.appendChild(hr); t.appendChild(th);
     var tb = el('tbody');
-    list.forEach(function (i) {
+    // 一度に並べるのは PAGE 個まで（型番が何千もあると、携帯で開くのが重くなる）
+    list.slice(0, state.shown).forEach(function (i) {
       tb.appendChild(itemRow(i, w, max));
       if (state.open[i.key]) tb.appendChild(moreRow(i, w));
     });
     t.appendChild(tb);
     box.appendChild(t);
+    if (list.length > state.shown) {
+      var mb = el('button', 'morebtn', '続きを出す（あと ' + (list.length - state.shown) + ' 型番）');
+      mb.type = 'button';
+      mb.addEventListener('click', function () { state.shown += PAGE; render(); });
+      box.appendChild(mb);
+    }
   }
+  function reset() { state.shown = PAGE; render(); }
 
   Array.prototype.forEach.call(document.querySelectorAll('.seg button'), function (b) {
     b.addEventListener('click', function () {
@@ -444,7 +454,7 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
       Array.prototype.forEach.call(b.parentNode.children, function (o) {
         o.setAttribute('aria-pressed', o === b ? 'true' : 'false');
       });
-      render();
+      reset();
     });
   });
   var sel = document.getElementById('sort');
@@ -455,9 +465,14 @@ tr.more td { background: var(--bg); text-align: left; padding: 10px 14px 14px; }
   });
   sel.addEventListener('change', function () {
     var c = COLS.filter(function (x) { return x.k === sel.value; })[0];
-    state.sort = c.k; state.dir = c.desc ? -1 : 1; render();
+    state.sort = c.k; state.dir = c.desc ? -1 : 1; reset();
   });
-  document.getElementById('q').addEventListener('input', function (ev) { state.q = ev.target.value; render(); });
+  var qTimer = null;
+  document.getElementById('q').addEventListener('input', function (ev) {
+    state.q = ev.target.value;
+    clearTimeout(qTimer);
+    qTimer = setTimeout(reset, 200);        // 1字ごとに並べ直さない
+  });
   render();
 })();
 </script>
